@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+
+import math
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from turtlesim.msg import Pose
+
+
+def w_letter_waypoints(origin_x: float, origin_y: float,
+                       h: float = 4.0, w: float = 3.0):
+    """Waypoints for capital letter W (zig-zag)."""
+    pts = []
+    pts.append((origin_x, origin_y))
+    pts.append((origin_x + 0.25*w, origin_y - h))
+    pts.append((origin_x + 0.5*w, origin_y))
+    pts.append((origin_x + 0.75*w, origin_y - h))
+    pts.append((origin_x + w, origin_y))
+    return pts
+
+
+def p_letter_waypoints(origin_x: float, origin_y: float,
+                       h: float = 4.0, w: float = 2.5,
+                       n_arc: int = 36):
+    """Waypoints for capital letter P (stem + loop)."""
+    pts = []
+    # vertical stem
+    pts.append((origin_x, origin_y))
+    pts.append((origin_x, origin_y + h))
+
+    # semicircle loop at top
+    cx, cy, r = origin_x, origin_y + 0.75*h, w/2.0
+    for i in range(n_arc+1):
+        t = (i/n_arc) * math.pi   # 0 → π
+        x = cx + r*math.cos(t)
+        y = cy + r*math.sin(t)
+        pts.append((x, y))
+
+    # close back toward stem
+    pts.append((origin_x, origin_y + 0.5*h))
+    return pts
+
+
+class LetterDrawer(Node):
+    def __init__(self):
+        super().__init__('wp_drawer')
+
+        self.pose = None
+        self.subscription = self.create_subscription(
+            Pose, '/turtle1/pose', self.pose_callback, 10)
+
+        self.publisher = self.create_publisher(Twist, '/turtle1/cmd_vel', 10)
+        self.timer = self.create_timer(0.1, self.control_loop)
+
+        # Build path: W then P
+        x0, y0 = 2.0, 8.0     # starting position baseline
+        H, W = 4.0, 3.0       # letter height and width
+        gap = 4.0             # space between letters
+
+        self.path = []
+        self.path += w_letter_waypoints(x0, y0, H, W)
+        self.path += p_letter_waypoints(x0 + W + gap, y0, H, W, n_arc=48)
+
+        self.path_index = 0
+        self.lookahead = 0.5  # Pure Pursuit lookahead distance
+
+        self.get_logger().info("LetterDrawer WP node started.")
+
+    def pose_callback(self, msg):
+        self.pose = msg
+
+    def control_loop(self):
+        if self.pose is None or self.path_index >= len(self.path):
+            return
+
+        # Current target
+        target_x, target_y = self.path[self.path_index]
+
+        dx = target_x - self.pose.x
+        dy = target_y - self.pose.y
+        dist = math.sqrt(dx*dx + dy*dy)
+
+        msg = Twist()
+        if dist > self.lookahead:
+            angle_to_target = math.atan2(dy, dx)
+            heading_error = angle_to_target - self.pose.theta
+
+            # Normalize heading error
+            while heading_error > math.pi:
+                heading_error -= 2*math.pi
+            while heading_error < -math.pi:
+                heading_error += 2*math.pi
+
+            msg.linear.x = 2.0
+            msg.angular.z = 4.0 * heading_error
+        else:
+            self.path_index += 1  # move to next waypoint
+
+        self.publisher.publish(msg)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = LetterDrawer()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    node.destroy_node()
+    rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
